@@ -1,0 +1,16 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# Install kafka-python
+RUN pip install --no-cache-dir kafka-python
+
+# Copy the producer script
+COPY producer.py /app/producer.py
+
+# Set UTF-8 encoding to avoid Unicode errors
+ENV PYTHONUNBUFFERED=1
+ENV PYTHONIOENCODING=utf-8
+
+# Run the producer
+CMD ["python", "producer.py"]

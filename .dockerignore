@@ -1,0 +1,26 @@
+# Git
+.git
+.gitignore
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+
+# Docker compose (keep Dockerfiles!)
+docker-compose.yml
+.dockerignore
+
+# Data
+data_lake/
+
+# Grafana provisioning (not needed for image builds)
+grafana/
+
+# Logs
+*.txt
+
+# OS
+.DS_Store
+Thumbs.db

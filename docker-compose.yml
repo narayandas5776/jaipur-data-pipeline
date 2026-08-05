@@ -1,16 +1,19 @@
 services:
-  # The Message Broker
+  # ============================================
+  # 1. MESSAGE BROKER (Kafka)
+  # ============================================
   kafka:
     image: apache/kafka:3.7.0
     container_name: kafka-broker
     ports:
-      - "9092:9092"
+      - "9092:9092"      # external (host) access
+      - "29092:29092"    # internal (docker network) access
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,INTERNAL:PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,INTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,INTERNAL://kafka:29092
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
@@ -18,8 +21,72 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_NUM_PARTITIONS: 5
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
 
-  # The Serving Layer (Database)
+  # ============================================
+  # 2. TOPIC SETUP (one-shot: creates topic with 5 partitions)
+  # ============================================
+  kafka-setup:
+    image: apache/kafka:3.7.0
+    container_name: kafka-setup
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command: [
+      "/opt/kafka/bin/kafka-topics.sh --create --bootstrap-server kafka:29092 --topic jaipur-traffic-data --partitions 5 --replication-factor 1 --if-not-exists && echo 'Topic created successfully with 5 partitions!' && /opt/kafka/bin/kafka-topics.sh --describe --bootstrap-server kafka:29092 --topic jaipur-traffic-data"
+    ]
+
+  # ============================================
+  # 3. PRODUCER (Python)
+  # ============================================
+  producer:
+    build:
+      context: .
+      dockerfile: Dockerfile.producer
+    container_name: jaipur-producer
+    depends_on:
+      kafka-setup:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_TOPIC: jaipur-traffic-data
+    restart: unless-stopped
+
+  # ============================================
+  # 4. SPARK PROCESSOR (Streaming)
+  # ============================================
+  spark-processor:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: jaipur-spark-processor
+    depends_on:
+      kafka-setup:
+        condition: service_completed_successfully
+      postgres-db:
+        condition: service_started
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_TOPIC: jaipur-traffic-data
+      POSTGRES_HOST: postgres-db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: jaipur_traffic
+      POSTGRES_USER: narayan
+      POSTGRES_PASSWORD: password123
+    volumes:
+      - ./data_lake:/data_lake
+    restart: unless-stopped
+
+  # ============================================
+  # 5. SERVING LAYER (PostgreSQL)
+  # ============================================
   postgres-db:
     image: postgres:15
     container_name: postgres-db
@@ -29,12 +96,36 @@ services:
       POSTGRES_DB: jaipur_traffic
     ports:
       - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U narayan -d jaipur_traffic"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
-  # The Visualization Layer
+  # ============================================
+  # 6. VISUALIZATION (Grafana)
+  # ============================================
   grafana:
     image: grafana/grafana:latest
     container_name: grafana-dashboard
     ports:
       - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
-      - postgres-db
+      postgres-db:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  grafana_data:
